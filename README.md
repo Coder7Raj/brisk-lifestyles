@@ -2,6 +2,16 @@
 
 A responsive fashion and fragrance storefront with a React/Vite frontend, Express API, and PostgreSQL database.
 
+## Live Demo
+frontend: https://brisklifestyles.vercel.app/
+
+backend: https://brisk-lifestyles-1.onrender.com/
+
+database delployed on : Neon PostgreSQL
+
+
+backend health: https://brisk-lifestyles-1.onrender.com/api/health
+
 ## Start locally
 
 1. Start PostgreSQL with `docker compose up -d db`.
