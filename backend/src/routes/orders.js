@@ -363,7 +363,6 @@ ordersRouter.post(
     }
   },
 );
-
 async function validateAndUpdate(payload) {
   const tranId = String(payload.tran_id || "");
   const orderResult = await pool.query(
@@ -414,7 +413,6 @@ async function validateAndUpdate(payload) {
   );
   return !risky;
 }
-
 ordersRouter.post("/payment/ipn", async (request, response, next) => {
   try {
     const status = String(request.body.status || "").toUpperCase();
