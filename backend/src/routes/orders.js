@@ -76,6 +76,122 @@ ordersRouter.get(
 );
 
 ordersRouter.get(
+  "/admin/analytics",
+  requireAuth,
+  requireRole("admin"),
+  async (request, response, next) => {
+    try {
+      const months = z.coerce
+        .number()
+        .int()
+        .refine((value) => [3, 6, 12, 24].includes(value), "Choose 3, 6, 12, or 24 months.")
+        .default(12)
+        .parse(request.query.months);
+      const [seriesResult, productsResult, inventoryResult] = await Promise.all([
+        pool.query(
+          `WITH bounds AS (
+             SELECT date_trunc('month', now()) - (($1::int - 1) * interval '1 month') AS start_at
+           ), months AS (
+             SELECT generate_series(
+               (SELECT start_at FROM bounds),
+               date_trunc('month', now()),
+               interval '1 month'
+             ) AS month_start
+           )
+           SELECT to_char(m.month_start, 'YYYY-MM') AS month,
+                  to_char(m.month_start, 'Mon YY') AS label,
+                  COALESCE(SUM(o.subtotal_taka) FILTER (
+                    WHERE o.status IN ('paid', 'fulfilled')
+                  ), 0)::numeric(14,2) AS sales_taka,
+                  COUNT(o.id) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
+                  (SELECT COUNT(*)::int
+                   FROM identity.users u
+                   WHERE u.role = 'customer'
+                     AND u.created_at >= m.month_start
+                     AND u.created_at < m.month_start + interval '1 month') AS new_customers
+           FROM months m
+           LEFT JOIN orders o
+             ON o.created_at >= m.month_start
+            AND o.created_at < m.month_start + interval '1 month'
+           GROUP BY m.month_start
+           ORDER BY m.month_start`,
+          [months],
+        ),
+        pool.query(
+          `WITH bounds AS (
+             SELECT date_trunc('month', now()) - (($1::int - 1) * interval '1 month') AS start_at
+           )
+           SELECT p.id, p.name, p.category,
+                  SUM(oi.quantity)::int AS units_sold,
+                  COUNT(DISTINCT o.id)::int AS orders,
+                  COALESCE(SUM(oi.quantity * oi.unit_price_taka), 0)::numeric(14,2) AS sales_taka
+           FROM orders o
+           JOIN order_items oi ON oi.order_id = o.id
+           JOIN products p ON p.id = oi.product_id
+           CROSS JOIN bounds b
+           WHERE o.created_at >= b.start_at
+             AND o.status IN ('paid', 'fulfilled')
+           GROUP BY p.id, p.name, p.category
+           ORDER BY units_sold DESC, sales_taka DESC, p.name
+           LIMIT 5`,
+          [months],
+        ),
+        pool.query(
+          `WITH stock AS (
+             SELECT p.id, p.name, p.category, p.sizes, p.in_stock,
+                    cardinality(p.sizes) > 0 AS stock_tracked,
+                    CASE WHEN cardinality(p.sizes) > 0 THEN
+                      COALESCE((
+                        SELECT SUM(value::int)
+                        FROM jsonb_each_text(p.stock_by_size)
+                      ), 0)::int
+                    ELSE NULL END AS stock_count,
+                    CASE WHEN cardinality(p.sizes) > 0 THEN
+                      COALESCE((
+                        SELECT SUM(value::int)
+                        FROM jsonb_each_text(p.stock_by_size)
+                      ), 0) > 0 AND p.in_stock
+                    ELSE p.in_stock END AS available
+             FROM products p
+             WHERE p.is_active = true
+           )
+           SELECT id, name, category, sizes, stock_tracked, stock_count, available,
+                  COUNT(*) OVER()::int AS total_products,
+                  COUNT(*) FILTER (WHERE available) OVER()::int AS available_products
+           FROM stock
+           ORDER BY available ASC, stock_count ASC NULLS LAST, name
+           LIMIT 100`,
+        ),
+      ]);
+      const series = seriesResult.rows.map((row) => ({
+        ...row,
+        sales_taka: Number(row.sales_taka),
+      }));
+      const inventory = inventoryResult.rows;
+      response.json({
+        data: {
+          periodMonths: months,
+          series,
+          topProducts: productsResult.rows.map((row) => ({
+            ...row,
+            sales_taka: Number(row.sales_taka),
+          })),
+          summary: {
+            sales_taka: series.reduce((sum, row) => sum + row.sales_taka, 0),
+            orders: series.reduce((sum, row) => sum + row.orders, 0),
+            new_customers: series.reduce((sum, row) => sum + row.new_customers, 0),
+            products: inventory[0]?.total_products || 0,
+            available_products: inventory[0]?.available_products || 0,
+          },
+          inventory: inventory.map(({ total_products, available_products, ...item }) => item),
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+ordersRouter.get(
   "/admin",
   requireAuth,
   requireRole("admin"),
@@ -363,6 +479,7 @@ ordersRouter.post(
     }
   },
 );
+
 async function validateAndUpdate(payload) {
   const tranId = String(payload.tran_id || "");
   const orderResult = await pool.query(
@@ -413,6 +530,7 @@ async function validateAndUpdate(payload) {
   );
   return !risky;
 }
+
 ordersRouter.post("/payment/ipn", async (request, response, next) => {
   try {
     const status = String(request.body.status || "").toUpperCase();
